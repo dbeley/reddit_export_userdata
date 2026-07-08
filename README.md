@@ -3,7 +3,8 @@
 Export userdata from your reddit accounts.
 
 You can export all or any of the following:
-- Own comments and submissions
+- Own comments
+- Own submissions
 - Saved comments and submissions
 - Upvoted comments and submissions
 
@@ -37,9 +38,9 @@ users:
       client_secret : client_secret1
       # At least one export option has to be set.
       exports:
-          # Comments made by user.
+          # Own comments.
           - comments
-          # Submissions made by user.
+          # Own submissions (posts).
           - submissions
           # Submissions and comments saved by user.
           - saved

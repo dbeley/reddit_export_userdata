@@ -11,14 +11,8 @@ import csv
 from pathlib import Path
 from yaml import load, Loader
 
-
 logger = logging.getLogger()
 start_time = time.time()
-
-
-# TODO Add config file validation.
-def validate_config(config, args):
-    return True
 
 
 def read_config(config_file):
@@ -27,7 +21,40 @@ def read_config(config_file):
             config = load(f, Loader=Loader)
     except Exception as e:
         logger.error(e)
+        return None
     return config
+
+
+def validate_config(config, args):
+    if config is None:
+        return False, "Config file could not be read."
+    if "users" not in config or not isinstance(config["users"], list):
+        return False, "Config must contain a 'users' list."
+    for user in config["users"]:
+        if not all(
+            k in user
+            for k in ("username", "password", "client_id", "client_secret", "exports")
+        ):
+            return (
+                False,
+                f"User '{user.get('username', 'unknown')}' is missing required fields.",
+            )
+        if not isinstance(user["exports"], list) or len(user["exports"]) == 0:
+            return (
+                False,
+                f"User '{user.get('username', 'unknown')}' must have at least one export type.",
+            )
+        valid_exports = {"comments", "submissions", "saved", "upvoted"}
+        for export in user["exports"]:
+            if export not in valid_exports:
+                return (
+                    False,
+                    f"Unknown export type '{export}' for user '{user.get('username', 'unknown')}'.",
+                )
+    if "options" in config:
+        if not isinstance(config["options"], dict):
+            return False, "'options' must be a dictionary."
+    return True, "Config is valid."
 
 
 def reddit_connect(user):
@@ -83,8 +110,18 @@ def create_dict(data, action):
 
 
 def extract_data(reddit, user_config):
+    if reddit is None:
+        return []
     username = reddit.user.me().name
     user_data = []
+    if "comments" in user_config:
+        logger.info("Exporting own comments.")
+        data = reddit.user.me().comments.new(limit=None)
+        user_data += create_dict(data, "Submitted")
+    if "submissions" in user_config:
+        logger.info("Exporting own submissions (posts).")
+        data = reddit.user.me().submissions.new(limit=None)
+        user_data += create_dict(data, "Submitted")
     if "upvoted" in user_config:
         logger.info("Exporting upvoted content.")
         data = reddit.user.me().upvoted(limit=None)
@@ -93,13 +130,6 @@ def extract_data(reddit, user_config):
         logger.info("Exporting saved content.")
         data = reddit.user.me().saved(limit=None)
         user_data += create_dict(data, "Saved")
-    if "submissions" in user_config:
-        logger.info("Exporting submitted content (posts).")
-        data = reddit.user.me().submissions.new(limit=None)
-        user_data += create_dict(data, "Submitted")
-        logger.info("Exporting submitted content (comments).")
-        data = reddit.user.me().comments.new(limit=None)
-        user_data += create_dict(data, "Submitted")
 
     # Add data owner in list of dict.
     for item in user_data:
@@ -108,6 +138,9 @@ def extract_data(reddit, user_config):
 
 
 def export_data(filename, extension, data):
+    if not data:
+        logger.warning(f"No data to export for {filename}, skipping.")
+        return
     filename = filename + "." + extension
     # CSV format : all data fields with header.
     if extension == "csv":
@@ -131,12 +164,19 @@ def main():
     args = parse_args()
     config = read_config(args.config_file)
     # Check if config is valid with the selected arguments.
-    if not validate_config(config, args):
-        raise Exception("Config is not valid.")
+    config_valid, config_message = validate_config(config, args)
+    if not config_valid:
+        logger.error(f"Config is not valid: {config_message}")
+        return
 
     # Get options from CLI arguments and/or config file.
-    separate_export = args.separate_export or config["options"]["separate_export"]
-    archivebox_export = args.archivebox_export or config["options"]["archivebox_export"]
+    config_options = config.get("options", {})
+    separate_export = args.separate_export or config_options.get(
+        "separate_export", False
+    )
+    archivebox_export = args.archivebox_export or config_options.get(
+        "archivebox_export", False
+    )
 
     complete_data = []
     for user in config["users"]:
@@ -144,7 +184,10 @@ def main():
         reddit = reddit_connect(user)
         user_config = user["exports"]
         try:
-            complete_data += extract_data(reddit, user_config)
+            user_data = extract_data(reddit, user_config)
+            if not user_data:
+                logger.warning(f"No data extracted for user {user['username']}.")
+            complete_data += user_data
         except Exception as e:
             logger.error(f"Error extracting data for user {user['username']}: {str(e)}")
             continue
@@ -184,7 +227,7 @@ def main():
 
 
 def parse_args():
-    format = "%(levelname)s :: %(message)s"
+    log_format = "%(levelname)s :: %(message)s"
     parser = argparse.ArgumentParser(
         description="reddit_export_userdata. Exports userdata of one or several reddit accounts."
     )
@@ -217,10 +260,9 @@ def parse_args():
         type=str,
         default="config.yaml",
     )
-    parser.set_defaults(boolean_flag=False)
     args = parser.parse_args()
 
-    logging.basicConfig(level=args.loglevel, format=format)
+    logging.basicConfig(level=args.loglevel, format=log_format)
     return args
 
 
